@@ -1,0 +1,866 @@
+--[[════════════════════════════════════════════════════════════════════
+  ENTRENCHED • VENICE SUITE  v1.4
+  Place: 3678761576  |  Mobile + Controle + Teclado/Mouse (auto-adaptativo)
+
+  TRAVA (LOCK-ON):
+    Segure TRAVAR → gruda no jogador MAIS PRÓXIMO de você e segue.
+    Solta → destrava. Modo "Manter travado" deixa fixo até apertar de novo.
+    Troca sozinho de alvo quando ele morre (se ativado).
+
+  MODO CONTROLE:
+    Y = menu   X = aimbot on/off   R2 = TRAVAR (segurar)   L2 = mirar
+    A = ativar item focado   B = fechar   D-Pad = navegar
+    L1/R1 = ajustar slider   L3 = fly   R3 = ESP
+    Select = PANIC   Start = legenda
+  MODO CELULAR: botão flutuante + botão TRAVAR + botão MIRAR
+  MODO PC: RightShift menu | Z aimbot | X silent | C esp | V fly | G hitbox | F fullbright | H panic
+  Botão direito do mouse = TRAVAR
+════════════════════════════════════════════════════════════════════]]
+
+if not game:IsLoaded() then game.Loaded:Wait() end
+
+local Players            = game:GetService("Players")
+local RunService         = game:GetService("RunService")
+local UIS                = game:GetService("UserInputService")
+local TweenService       = game:GetService("TweenService")
+local GuiService         = game:GetService("GuiService")
+local CAS                = game:GetService("ContextActionService")
+local Lighting           = game:GetService("Lighting")
+local VIM                = game:GetService("VirtualInputManager")
+local VirtualUser        = game:GetService("VirtualUser")
+local HttpService        = game:GetService("HttpService")
+
+local lp     = Players.LocalPlayer
+local camera = workspace.CurrentCamera
+
+--══════════ ESTADO ══════════
+local S = {
+  Aimbot = false, SilentAim = false, AutoFire = false,
+  FOV = 120, Smooth = 0.28, Prediction = 0.14,
+  TeamCheck = true, WallCheck = true, HitboxAim = true, HoldToAim = false,
+  AimPart = "Head",
+  -- TRAVA
+  TargetMode = "Nearest",   -- Nearest | Center
+  LockMode   = "Hold",      -- Hold | Toggle
+  LockDist   = 250,
+  LockCone   = 180,
+  AutoSwitch = true,
+  LockHeld   = false,
+  -- visual
+  ESP = false, ESPBox = true, ESPName = true, ESPHealth = true, ESPTeamColor = true,
+  Fullbright = false, FOVZoom = 70,
+  -- movimento
+  Speed = 22, Jump = 60, Fly = false, FlySpeed = 55, Noclip = false,
+  Hitbox = false, Spin = false, AntiAFK = true,
+  -- sistema
+  Mode = "kbm", ShowLegend = true, MenuOpen = false, Aiming = false,
+}
+local BASE = { Speed = 16, Jump = 50, FOVZoom = 70 }
+local focusedSlider
+local refPoint = Vector2.new(camera.ViewportSize.X / 2, camera.ViewportSize.Y / 2)
+local lockedPart, lockedChar, lockHighlight
+
+--══════════ UTIL ══════════
+local function mk(class, props, parent)
+  local o = Instance.new(class)
+  for k, v in pairs(props or {}) do o[k] = v end
+  if parent then o.Parent = parent end
+  return o
+end
+local function tween(o, t, props)
+  TweenService:Create(o, TweenInfo.new(t, Enum.EasingStyle.Quad, Enum.EasingDirection.Out), props):Play()
+end
+local function corner(o, r) return mk("UICorner", { CornerRadius = UDim.new(0, r or 8) }, o) end
+local function stroke(o, c, w) return mk("UIStroke", { Color = c or Color3.fromRGB(70,70,80), Thickness = w or 1, ApplyStrokeMode = Enum.ApplyStrokeMode.Border }, o) end
+local function humanoid() local c = lp.Character; return c and c:FindFirstChildOfClass("Humanoid") end
+local function isAlive() local h = humanoid(); return h and h.Health > 0 end
+
+local notifyHold
+local function notify(text)
+  if notifyHold then notifyHold:Destroy() end
+  local f = mk("Frame", { Size = UDim2.fromOffset(0, 34), Position = UDim2.new(0.5, 0, 0, 70), AnchorPoint = Vector2.new(0.5, 0),
+    BackgroundColor3 = Color3.fromRGB(18,18,22), BackgroundTransparency = 0.1, BorderSizePixel = 0, ZIndex = 5000 }, gui)
+  corner(f, 8); stroke(f, Color3.fromRGB(90,140,255))
+  local t = mk("TextLabel", { Size = UDim2.fromScale(1,1), BackgroundTransparency = 1, Font = Enum.Font.GothamMedium,
+    TextSize = 13, TextColor3 = Color3.fromRGB(235,235,240), Text = text, ZIndex = 5001 }, f)
+  tween(f, 0.2, { Size = UDim2.fromOffset(t.TextBounds.X + 34, 34) })
+  notifyHold = f
+  task.delay(2.2, function()
+    if f and f.Parent then tween(f, 0.25, { BackgroundTransparency = 1 }); tween(t, 0.25, { TextTransparency = 1 }); task.wait(0.3); f:Destroy() end
+  end)
+end
+
+--══════════ GUI BASE ══════════
+local gui = mk("ScreenGui", { Name = "VeniceSuite", ResetOnSpawn = false, IgnoreGuiInset = true, DisplayOrder = 999999, ZIndexBehavior = Enum.ZIndexBehavior.Sibling })
+local okHui, hui = pcall(function() return gethui and gethui() or nil end)
+gui.Parent = (okHui and hui) or lp:WaitForChild("PlayerGui")
+
+local ACCENT = Color3.fromRGB(88,140,255)
+local LOCKC  = Color3.fromRGB(255,150,60)
+local BG, BG2 = Color3.fromRGB(14,14,18), Color3.fromRGB(22,22,28)
+local TXT, DIM = Color3.fromRGB(232,232,238), Color3.fromRGB(150,150,162)
+
+--══════════ LEGENDA ══════════
+local legend = mk("Frame", { AnchorPoint = Vector2.new(0.5,1), Position = UDim2.new(0.5,0,1,-12), Size = UDim2.fromOffset(380,0),
+  AutomaticSize = Enum.AutomaticSize.Y, BackgroundColor3 = BG, BackgroundTransparency = 0.15, BorderSizePixel = 0, Visible = false }, gui)
+corner(legend, 10); stroke(legend, ACCENT)
+mk("UIPadding", { PaddingTop = UDim.new(0,8), PaddingBottom = UDim.new(0,8), PaddingLeft = UDim.new(0,10), PaddingRight = UDim.new(0,10) }, legend)
+local legendTitle = mk("TextLabel", { Size = UDim2.new(1,0,0,16), BackgroundTransparency = 1, Font = Enum.Font.GothamBold,
+  TextSize = 11, TextColor3 = ACCENT, TextXAlignment = Enum.TextXAlignment.Left, Text = "CONTROLES" }, legend)
+mk("UIListLayout", { Padding = UDim.new(0,3), SortOrder = Enum.SortOrder.LayoutOrder }, legend)
+
+local LEGENDS = {
+  gamepad = {
+    {"R2 (segurar)", "TRAVAR no mais próximo"}, {"L2", "Mirar livre"},
+    {"Y", "Abrir / fechar menu"}, {"X", "Aimbot ON/OFF"}, {"A", "Ativar item focado"},
+    {"B", "Fechar menu"}, {"D-Pad", "Navegar"}, {"L1 / R1", "Ajustar slider"},
+    {"L3", "Fly"}, {"R3", "ESP"}, {"Select", "PANIC"}, {"Start", "Mostrar/esconder legenda"},
+  },
+  touch = {
+    {"TRAVAR", "Segurar = gruda no mais próximo"}, {"MIRAR", "Mira livre"},
+    {"Botão flutuante", "Abrir menu"}, {"Arraste o painel", "Rolar lista"},
+  },
+  kbm = {
+    {"Botão direito", "TRAVAR no mais próximo"}, {"RightShift", "Menu"}, {"Z", "Aimbot"},
+    {"X", "Silent"}, {"C", "ESP"}, {"V", "Fly"}, {"G", "Hitbox"}, {"F", "Fullbright"}, {"H", "PANIC"},
+  },
+}
+local legendRows = {}
+local function buildLegend(mode)
+  for _, r in pairs(legendRows) do r:Destroy() end
+  legendRows = {}
+  legendTitle.Text = "CONTROLES • " .. mode:upper()
+  for _, pair in ipairs(LEGENDS[mode] or {}) do
+    local row = mk("Frame", { Size = UDim2.new(1,0,0,16), BackgroundTransparency = 1 }, legend)
+    mk("TextLabel", { Size = UDim2.fromOffset(88,16), BackgroundTransparency = 1, Font = Enum.Font.GothamBold,
+      TextSize = 11, TextColor3 = TXT, TextXAlignment = Enum.TextXAlignment.Left, Text = pair[1] }, row)
+    mk("TextLabel", { Size = UDim2.new(1,-94,0,16), Position = UDim2.fromOffset(94,0), BackgroundTransparency = 1,
+      Font = Enum.Font.Gotham, TextSize = 11, TextColor3 = DIM, TextXAlignment = Enum.TextXAlignment.Left, Text = pair[2] }, row)
+    table.insert(legendRows, row)
+  end
+end
+
+--══════════ BOTÕES FLUTUANTES ══════════
+local openBtn = mk("TextButton", { Size = UDim2.fromOffset(58,58), Position = UDim2.new(0,14,0.5,-29), BackgroundColor3 = BG,
+  BackgroundTransparency = 0.05, BorderSizePixel = 0, Font = Enum.Font.GothamBold, TextSize = 24, TextColor3 = ACCENT, Text = "≡", AutoButtonColor = false }, gui)
+corner(openBtn, 29); stroke(openBtn, ACCENT, 2)
+
+do
+  local dragging, dragStart, startPos
+  openBtn.InputBegan:Connect(function(i)
+    if i.UserInputType == Enum.UserInputType.MouseButton1 or i.UserInputType == Enum.UserInputType.Touch then
+      dragging = true; dragStart = i.Position; startPos = openBtn.Position
+    end
+  end)
+  UIS.InputChanged:Connect(function(i)
+    if dragging and (i.UserInputType == Enum.UserInputType.MouseMovement or i.UserInputType == Enum.UserInputType.Touch) then
+      local d = i.Position - dragStart
+      openBtn.Position = UDim2.new(startPos.X.Scale, startPos.X.Offset + d.X, startPos.Y.Scale, startPos.Y.Offset + d.Y)
+    end
+  end)
+  UIS.InputEnded:Connect(function(i)
+    if i.UserInputType == Enum.UserInputType.MouseButton1 or i.UserInputType == Enum.UserInputType.Touch then dragging = false end
+  end)
+end
+
+local lockBtn = mk("TextButton", { Size = UDim2.fromOffset(96,96), AnchorPoint = Vector2.new(1,1), Position = UDim2.new(1,-22,1,-260),
+  BackgroundColor3 = BG, BackgroundTransparency = 0.1, BorderSizePixel = 0, Font = Enum.Font.GothamBold, TextSize = 13,
+  TextColor3 = LOCKC, Text = "TRAVAR", Visible = false, AutoButtonColor = false }, gui)
+corner(lockBtn, 48); stroke(lockBtn, LOCKC, 2)
+
+local aimBtn = mk("TextButton", { Size = UDim2.fromOffset(76,76), AnchorPoint = Vector2.new(1,1), Position = UDim2.new(1,-30,1,-150),
+  BackgroundColor3 = BG, BackgroundTransparency = 0.15, BorderSizePixel = 0, Font = Enum.Font.GothamBold, TextSize = 12,
+  TextColor3 = TXT, Text = "MIRAR", Visible = false }, gui)
+corner(aimBtn, 38); stroke(aimBtn, ACCENT, 2)
+
+aimBtn.InputBegan:Connect(function(i) if i.UserInputType == Enum.UserInputType.Touch then S.Aiming = true end end)
+aimBtn.InputEnded:Connect(function(i) if i.UserInputType == Enum.UserInputType.Touch then S.Aiming = false end end)
+
+--══════════ FOV ══════════
+local fovCircle = mk("Frame", { AnchorPoint = Vector2.new(0.5,0.5), BackgroundTransparency = 1, BorderSizePixel = 0,
+  Size = UDim2.fromOffset(240,240), Visible = false, ZIndex = 2 }, gui)
+corner(fovCircle, 9999); stroke(fovCircle, ACCENT, 1)
+
+--══════════ PAINEL ══════════
+local panel = mk("Frame", { AnchorPoint = Vector2.new(1,0), Position = UDim2.new(1,-14,0,14), Size = UDim2.fromOffset(340,540),
+  BackgroundColor3 = BG, BackgroundTransparency = 0.04, BorderSizePixel = 0, Visible = false, ClipsDescendants = true }, gui)
+corner(panel, 12); stroke(panel, Color3.fromRGB(60,60,70))
+
+local header = mk("Frame", { Size = UDim2.new(1,0,0,46), BackgroundColor3 = BG2, BorderSizePixel = 0 }, panel)
+corner(header, 12)
+mk("TextLabel", { Size = UDim2.new(1,-90,1,0), Position = UDim2.fromOffset(14,0), BackgroundTransparency = 1,
+  Font = Enum.Font.GothamBold, TextSize = 15, TextColor3 = TXT, TextXAlignment = Enum.TextXAlignment.Left, Text = "ENTRENCHED • SUITE" }, header)
+mk("TextLabel", { Size = UDim2.new(1,-90,0,14), Position = UDim2.fromOffset(14,28), BackgroundTransparency = 1,
+  Font = Enum.Font.Gotham, TextSize = 10, TextColor3 = DIM, TextXAlignment = Enum.TextXAlignment.Left, Text = "modo: --", Name = "ModeLabel" }, header)
+local closeBtn = mk("TextButton", { Size = UDim2.fromOffset(30,30), Position = UDim2.new(1,-38,0,8), BackgroundColor3 = BG,
+  BackgroundTransparency = 0.2, Font = Enum.Font.GothamBold, TextSize = 16, TextColor3 = TXT, Text = "✕", BorderSizePixel = 0 }, header)
+corner(closeBtn, 8)
+
+local scroll = mk("ScrollingFrame", { Size = UDim2.new(1,-20,1,-56), Position = UDim2.fromOffset(10,50), BackgroundTransparency = 1,
+  BorderSizePixel = 0, ScrollBarThickness = 4, ScrollBarImageColor3 = ACCENT, CanvasSize = UDim2.new(),
+  AutomaticCanvasSize = Enum.AutomaticSize.Y, ScrollBarImageTransparency = 0.3 }, panel)
+mk("UIListLayout", { Padding = UDim.new(0,6), SortOrder = Enum.SortOrder.LayoutOrder }, scroll)
+
+--══════════ CONSTRUTORES ══════════
+local allControls = {}
+
+local function section(name)
+  local l = mk("TextLabel", { Size = UDim2.new(1,0,0,22), BackgroundTransparency = 1, Font = Enum.Font.GothamBold,
+    TextSize = 11, TextColor3 = ACCENT, TextXAlignment = Enum.TextXAlignment.Left, Text = name:upper() }, scroll)
+  mk("UIPadding", { PaddingLeft = UDim.new(0,4) }, l)
+end
+
+local function toggle(label, key, cb)
+  local row = mk("TextButton", { Size = UDim2.new(1,0,0,38), BackgroundColor3 = BG2, BackgroundTransparency = 0.35,
+    Text = "", BorderSizePixel = 0, AutoButtonColor = false, Selectable = true }, scroll)
+  corner(row, 8)
+  mk("TextLabel", { Size = UDim2.new(1,-60,1,0), Position = UDim2.fromOffset(12,0), BackgroundTransparency = 1,
+    Font = Enum.Font.GothamMedium, TextSize = 13, TextColor3 = TXT, TextXAlignment = Enum.TextXAlignment.Left, Text = label }, row)
+  local pill = mk("Frame", { Size = UDim2.fromOffset(40,22), Position = UDim2.new(1,-50,0.5,-11), BackgroundColor3 = Color3.fromRGB(48,48,58), BorderSizePixel = 0 }, row)
+  corner(pill, 11)
+  local dot = mk("Frame", { Size = UDim2.fromOffset(16,16), Position = UDim2.fromOffset(3,3), BackgroundColor3 = Color3.fromRGB(130,130,140), BorderSizePixel = 0 }, pill)
+  corner(dot, 8)
+  local function paint()
+    local on = S[key]
+    tween(pill, 0.15, { BackgroundColor3 = on and ACCENT or Color3.fromRGB(48,48,58) })
+    tween(dot, 0.15, { Position = UDim2.fromOffset(on and 21 or 3, 3) })
+  end
+  local function fire()
+    S[key] = not S[key]; paint(); if cb then cb(S[key]) end; save()
+  end
+  row.MouseButton1Click:Connect(fire); row.Activated:Connect(fire)
+  row.SelectionGained:Connect(function() tween(row, 0.1, { BackgroundTransparency = 0.05 }) end)
+  row.SelectionLost:Connect(function() tween(row, 0.1, { BackgroundTransparency = 0.35 }) end)
+  paint()
+  table.insert(allControls, { kind = "toggle", row = row, key = key, fire = fire })
+  return row
+end
+
+local function slider(label, key, min, max, step, cb)
+  local row = mk("Frame", { Size = UDim2.new(1,0,0,46), BackgroundColor3 = BG2, BackgroundTransparency = 0.35, BorderSizePixel = 0, Selectable = true }, scroll)
+  corner(row, 8)
+  mk("TextLabel", { Size = UDim2.new(1,-70,0,18), Position = UDim2.fromOffset(12,5), BackgroundTransparency = 1,
+    Font = Enum.Font.GothamMedium, TextSize = 12, TextColor3 = TXT, TextXAlignment = Enum.TextXAlignment.Left, Text = label }, row)
+  local valLbl = mk("TextLabel", { Size = UDim2.fromOffset(60,18), Position = UDim2.new(1,-70,0,5), BackgroundTransparency = 1,
+    Font = Enum.Font.GothamBold, TextSize = 12, TextColor3 = ACCENT, TextXAlignment = Enum.TextXAlignment.Right, Text = tostring(S[key]) }, row)
+  local track = mk("Frame", { Size = UDim2.new(1,-24,0,6), Position = UDim2.fromOffset(12,30), BackgroundColor3 = Color3.fromRGB(45,45,55), BorderSizePixel = 0 }, row)
+  corner(track, 3)
+  local fill = mk("Frame", { Size = UDim2.fromScale((S[key]-min)/(max-min),1), BackgroundColor3 = ACCENT, BorderSizePixel = 0 }, track)
+  corner(fill, 3)
+  local function paint()
+    fill.Size = UDim2.fromScale((S[key]-min)/(max-min),1)
+    valLbl.Text = step < 1 and string.format("%.2f", S[key]) or tostring(math.floor(S[key]))
+  end
+  local function set(v)
+    S[key] = math.clamp(math.floor(v/step + 0.5)*step, min, max)
+    paint(); if cb then cb(S[key]) end; save()
+  end
+  local dragging
+  track.InputBegan:Connect(function(i)
+    if i.UserInputType == Enum.UserInputType.MouseButton1 or i.UserInputType == Enum.UserInputType.Touch then
+      dragging = true; set(min + (i.Position.X - track.AbsolutePosition.X)/track.AbsoluteSize.X*(max-min))
+    end
+  end)
+  UIS.InputChanged:Connect(function(i)
+    if dragging and (i.UserInputType == Enum.UserInputType.MouseMovement or i.UserInputType == Enum.UserInputType.Touch) then
+      set(min + math.clamp((i.Position.X - track.AbsolutePosition.X)/track.AbsoluteSize.X,0,1)*(max-min))
+    end
+  end)
+  UIS.InputEnded:Connect(function(i)
+    if i.UserInputType == Enum.UserInputType.MouseButton1 or i.UserInputType == Enum.UserInputType.Touch then dragging = false end
+  end)
+  row.SelectionGained:Connect(function() focusedSlider = set; tween(row, 0.1, { BackgroundTransparency = 0.05 }) end)
+  row.SelectionLost:Connect(function() if focusedSlider == set then focusedSlider = nil end; tween(row, 0.1, { BackgroundTransparency = 0.35 }) end)
+  paint()
+  table.insert(allControls, { kind = "slider", row = row, set = set, min = min, max = max, step = step, key = key })
+  return row
+end
+
+local function button(label, cb, name)
+  local row = mk("TextButton", { Size = UDim2.new(1,0,0,36), BackgroundColor3 = BG2, BackgroundTransparency = 0.35, BorderSizePixel = 0,
+    Font = Enum.Font.GothamMedium, TextSize = 13, TextColor3 = TXT, Text = label, AutoButtonColor = false, Selectable = true, Name = name or "Btn" }, scroll)
+  corner(row, 8)
+  row.MouseButton1Click:Connect(cb); row.Activated:Connect(cb)
+  row.SelectionGained:Connect(function() tween(row, 0.1, { BackgroundTransparency = 0.05 }) end)
+  row.SelectionLost:Connect(function() tween(row, 0.1, { BackgroundTransparency = 0.35 }) end)
+  return row
+end
+
+--══════════ FEATURES BASE ══════════
+local function applySpeed() local h = humanoid(); if h then h.WalkSpeed = S.Speed end end
+local function applyJump() local h = humanoid(); if h then h.UseJumpPower = true; h.JumpPower = S.Jump end end
+
+local flyBV, flyBG
+local function setFly(on)
+  local h = humanoid(); local hrp = lp.Character and lp.Character:FindFirstChild("HumanoidRootPart")
+  if on and hrp and h then
+    flyBV = mk("BodyVelocity", { Velocity = Vector3.zero, MaxForce = Vector3.new(1e5,1e5,1e5), P = 1500 }, hrp)
+    flyBG = mk("BodyGyro", { MaxTorque = Vector3.new(1e5,1e5,1e5), P = 1200, CFrame = hrp.CFrame }, hrp)
+    h.PlatformStand = true
+  else
+    if flyBV then flyBV:Destroy() end
+    if flyBG then flyBG:Destroy() end
+    if h then h.PlatformStand = false end
+  end
+end
+
+local fbState = {}
+local function setFullbright(on)
+  if on then
+    fbState = { Brightness = Lighting.Brightness, ClockTime = Lighting.ClockTime, Ambient = Lighting.Ambient,
+      OutdoorAmbient = Lighting.OutdoorAmbient, FogEnd = Lighting.FogEnd, GlobalShadows = Lighting.GlobalShadows }
+    Lighting.Brightness = 3; Lighting.ClockTime = 14
+    Lighting.Ambient = Color3.fromRGB(180,180,180); Lighting.OutdoorAmbient = Color3.fromRGB(180,180,180)
+    Lighting.FogEnd = 1e6; Lighting.GlobalShadows = false
+  else
+    for k, v in pairs(fbState) do pcall(function() Lighting[k] = v end) end
+  end
+end
+
+local function setHitbox(on)
+  for _, p in ipairs(Players:GetPlayers()) do
+    local c = p.Character
+    if c then
+      local old = c:FindFirstChild("VeniceHitbox"); if old then old:Destroy() end
+      if on then
+        local hrp = c:FindFirstChild("HumanoidRootPart")
+        local h = c:FindFirstChildOfClass("Humanoid")
+        if hrp and h and h.Health > 0 then
+          local hb = mk("Part", { Name = "VeniceHitbox", Size = Vector3.new(7,9,7), Transparency = 0.78, CanCollide = false,
+            CanTouch = false, CanQuery = true, Massless = true, Color = ACCENT, Material = Enum.Material.ForceField }, c)
+          hb.CFrame = hrp.CFrame
+          mk("WeldConstraint", { Part0 = hrp, Part1 = hb }, hb)
+        end
+      end
+    end
+  end
+  if not on then lockedPart = nil end
+end
+
+--══════════ ESP ══════════
+local espCache = {}
+local function clearESP(p)
+  local e = espCache[p]
+  if e then for _, o in pairs(e) do pcall(function() o:Destroy() end) end; espCache[p] = nil end
+end
+local function buildESP(p, char, hrp)
+  local color = (S.ESPTeamColor and p.Team and p.Team.TeamColor.Color) or Color3.fromRGB(255,90,90)
+  local bb = mk("BillboardGui", { Adornee = hrp, Size = UDim2.fromOffset(58,74), AlwaysOnTop = true, MaxDistance = 1200 }, hrp)
+  local box = mk("Frame", { Size = UDim2.fromScale(1,1), BackgroundTransparency = 1, BorderSizePixel = 0 }, bb)
+  stroke(box, color, 1.5)
+  local nameLbl = mk("TextLabel", { Size = UDim2.new(1,0,0,14), Position = UDim2.new(0,0,0,-16), BackgroundTransparency = 1,
+    Font = Enum.Font.GothamBold, TextSize = 10, TextColor3 = color, TextStrokeTransparency = 0.4, Text = p.Name }, bb)
+  local hpBG = mk("Frame", { Size = UDim2.new(1,0,0,4), Position = UDim2.new(0,0,1,2), BackgroundColor3 = Color3.fromRGB(30,30,30), BorderSizePixel = 0 }, bb)
+  local hpFill = mk("Frame", { Size = UDim2.fromScale(1,1), BackgroundColor3 = Color3.fromRGB(90,230,120), BorderSizePixel = 0 }, hpBG)
+  local hl = mk("Highlight", { Adornee = char, FillColor = color, FillTransparency = 0.72, OutlineColor = color,
+    OutlineTransparency = 0.35, DepthMode = Enum.HighlightDepthMode.AlwaysOnTop }, char)
+  espCache[p] = { bb, hl, box, nameLbl, hpBG, hpFill }
+end
+local function refreshESP()
+  for _, p in ipairs(Players:GetPlayers()) do
+    if p ~= lp then
+      local char, hrp = p.Character, p.Character and p.Character:FindFirstChild("HumanoidRootPart")
+      local h = char and char:FindFirstChildOfClass("Humanoid")
+      if S.ESP and hrp and h and h.Health > 0 then
+        local e = espCache[p]
+        if not e or e[1].Adornee ~= hrp then clearESP(p); buildESP(p, char, hrp) else
+          e[4].Text = p.Name
+          local pct = h.Health / math.max(h.MaxHealth, 1)
+          e[6].Size = UDim2.fromScale(pct, 1)
+          e[6].BackgroundColor3 = pct > 0.5 and Color3.fromRGB(90,230,120) or pct > 0.25 and Color3.fromRGB(240,200,80) or Color3.fromRGB(240,80,80)
+        end
+      elseif espCache[p] then clearESP(p) end
+    end
+  end
+  for p in pairs(espCache) do if not p.Parent or not p.Character then clearESP(p) end end
+end
+
+--══════════ TRAVA / ALVO ══════════
+local rayParams = RaycastParams.new()
+rayParams.FilterType = Enum.RaycastFilterType.Exclude
+rayParams.IgnoreWater = true
+
+local function visibleTo(pos, ignoreChar)
+  if not S.WallCheck then return true end
+  local filt = { lp.Character }
+  if ignoreChar then table.insert(filt, ignoreChar) end
+  rayParams.FilterDescendantsInstances = filt
+  local res = workspace:Raycast(camera.CFrame.Position, pos - camera.CFrame.Position, rayParams)
+  return res == nil or (ignoreChar and res.Instance:IsDescendantOf(ignoreChar)) or res.Instance:IsDescendantOf(lp.Character)
+end
+
+local function aimPointOf(char, hrp)
+  if S.HitboxAim then
+    local hb = char:FindFirstChild("VeniceHitbox"); if hb then return hb end
+  end
+  return char:FindFirstChild(S.AimPart) or hrp
+end
+
+local function stillValid(char, part)
+  if not part or not part.Parent or part.Parent ~= char then return false end
+  local h = char:FindFirstChildOfClass("Humanoid")
+  local hrp = char:FindFirstChild("HumanoidRootPart")
+  if not h or not hrp or h.Health <= 0 then return false end
+  local plr = Players:GetPlayerFromCharacter(char)
+  if S.TeamCheck and plr and lp.Team and plr.Team and lp.Team == plr.Team then return false end
+  if (part.Position - camera.CFrame.Position).Magnitude > S.LockDist then return false end
+  return visibleTo(part.Position, char)
+end
+
+local function scoreTarget(char, part)
+  local pos = part.Position
+  local sp, onScreen = camera:WorldToViewportPoint(pos)
+  if not onScreen or sp.Z <= 0 then return nil end
+  if S.TargetMode == "Center" then
+    local d = (Vector2.new(sp.X, sp.Y) - refPoint).Magnitude
+    if d > S.FOV then return nil end
+    return d
+  end
+  local myPart = lp.Character and lp.Character:FindFirstChild("HumanoidRootPart")
+  local myPos = myPart and myPart.Position or camera.CFrame.Position
+  local dist = (pos - myPos).Magnitude
+  if dist > S.LockDist then return nil end
+  local dir = (pos - camera.CFrame.Position)
+  if dir.Magnitude < 0.1 then return 0 end
+  local ang = math.deg(math.acos(math.clamp(camera.CFrame.LookVector:Dot(dir.Unit), -1, 1)))
+  if ang > S.LockCone / 2 then return nil end
+  return dist
+end
+
+local function setLockVisual(char, part)
+  if lockHighlight then lockHighlight:Destroy(); lockHighlight = nil end
+  if not char or not part then return end
+  lockHighlight = mk("Highlight", { Adornee = char, FillColor = LOCKC, FillTransparency = 0.65,
+    OutlineColor = LOCKC, OutlineTransparency = 0, DepthMode = Enum.HighlightDepthMode.AlwaysOnTop }, char)
+end
+
+local function pickTarget()
+  -- mantém o travado enquanto ele continuar válido
+  if lockedChar and lockedPart then
+    if stillValid(lockedChar, lockedPart) then return lockedPart, lockedChar end
+    lockedPart, lockedChar = nil, nil
+    setLockVisual(nil)
+    if not S.AutoSwitch and S.LockHeld then S.LockHeld = false end
+  end
+  if not S.LockHeld then return nil end
+
+  local best, bestScore, bestChar, bestPart
+  for _, p in ipairs(Players:GetPlayers()) do
+    if p ~= lp and p.Character then
+      local char = p.Character
+      local h = char:FindFirstChildOfClass("Humanoid")
+      local hrp = char:FindFirstChild("HumanoidRootPart")
+      if h and hrp and h.Health > 0 then
+        local skip = S.TeamCheck and lp.Team and p.Team and lp.Team == p.Team
+        if not skip then
+          local part = aimPointOf(char, hrp)
+          if part and visibleTo(part.Position, char) then
+            local sc = scoreTarget(char, part)
+            if sc and (not bestScore or sc < bestScore) then best, bestScore, bestChar, bestPart = p, sc, char, part end
+          end
+        end
+      end
+    end
+  end
+  if bestPart then
+    lockedChar, lockedPart = bestChar, bestPart
+    setLockVisual(bestChar, bestPart)
+    notify("Travado: " .. best.Name)
+    return bestPart, bestChar
+  end
+  return nil
+end
+
+local function updateLockUI()
+  local on = S.LockHeld
+  lockBtn.Text = on and "TRAVADO" or "TRAVAR"
+  tween(lockBtn, 0.15, { BackgroundColor3 = on and LOCKC or BG, TextColor3 = on and Color3.fromRGB(20,20,24) or LOCKC })
+end
+
+local function pressLock()
+  if S.LockMode == "Toggle" then
+    S.LockHeld = not S.LockHeld
+    if not S.LockHeld then lockedPart, lockedChar = nil, nil; setLockVisual(nil) end
+  else
+    S.LockHeld = true
+  end
+  updateLockUI()
+end
+local function releaseLock()
+  if S.LockMode == "Hold" then
+    S.LockHeld = false; lockedPart, lockedChar = nil, nil; setLockVisual(nil); updateLockUI()
+  end
+end
+
+lockBtn.InputBegan:Connect(function(i)
+  if i.UserInputType == Enum.UserInputType.Touch then pressLock() end
+end)
+lockBtn.InputEnded:Connect(function(i)
+  if i.UserInputType == Enum.UserInputType.Touch then releaseLock() end
+end)
+
+--══════════ SILENT AIM ══════════
+local silentReady, originalRaycast
+do
+  local hf = rawget(getfenv(0), "hookfunction")
+  if hf then
+    local ok = pcall(function()
+      originalRaycast = workspace.Raycast
+      hf(workspace.Raycast, function(self, origin, direction, params)
+        if S.SilentAim and lockedPart and lockedPart.Parent then
+          local d = lockedPart.Position - origin
+          return originalRaycast(self, origin, d.Unit * direction.Magnitude, params)
+        end
+        return originalRaycast(self, origin, direction, params)
+      end)
+    end)
+    silentReady = ok
+  end
+end
+
+local function fireOnce()
+  local pos = UIS:GetMouseLocation()
+  pcall(function()
+    VIM:SendMouseButtonEvent(pos.X, pos.Y, 0, true, game, 0)
+    task.wait(0.03)
+    VIM:SendMouseButtonEvent(pos.X, pos.Y, 0, false, game, 0)
+  end)
+end
+
+--══════════ PAINEL CONTEÚDO ══════════
+section("TRAVA (LOCK-ON)")
+local modeBtn
+modeBtn = button("Alvo: MAIS PRÓXIMO DE MIM", function()
+  S.TargetMode = (S.TargetMode == "Nearest") and "Center" or "Nearest"
+  modeBtn.Text = "Alvo: " .. (S.TargetMode == "Nearest" and "MAIS PRÓXIMO DE MIM" or "MAIS PERTO DA MIRA")
+  notify(S.TargetMode == "Nearest" and "Modo: mais próximo de você" or "Modo: mais perto da mira")
+end)
+button("Trava: SEGURAR / TOGGLE", function()
+  S.LockMode = (S.LockMode == "Hold") and "Toggle" or "Hold"
+  notify(S.LockMode == "Hold" and "Trava: segurar" or "Trava: toggle")
+end)
+slider("Distância de trava", "LockDist", 20, 800, 5)
+slider("Cone de trava (graus)", "LockCone", 30, 180, 5)
+toggle("Trocar de alvo ao morrer", "AutoSwitch")
+
+section("AIMBOT")
+toggle("Aimbot (câmera)", "Aimbot", function(v) if not v then lockedPart = nil end; notify(v and "Aimbot ON" or "Aimbot OFF") end)
+toggle("Silent Aim", "SilentAim", function(v) if v and not silentReady then notify("Sem suporte a hook"); S.SilentAim = false end end)
+toggle("Auto Fire", "AutoFire")
+toggle("Team Check", "TeamCheck")
+toggle("Wall Check", "WallCheck")
+toggle("Mirar na hitbox", "HitboxAim")
+slider("FOV", "FOV", 20, 400, 5)
+slider("Suavização", "Smooth", 0.05, 1, 0.01)
+slider("Predição", "Prediction", 0, 0.5, 0.01)
+
+section("VISUAL")
+toggle("ESP", "ESP", function(v) if not v then for p in pairs(espCache) do clearESP(p) end end end)
+toggle("Caixa", "ESPBox")
+toggle("Nome", "ESPName")
+toggle("Vida", "ESPHealth")
+toggle("Cor do time", "ESPTeamColor")
+toggle("Fullbright", "Fullbright", setFullbright)
+slider("FOV da câmera", "FOVZoom", 40, 120, 1, function(v) camera.FieldOfView = v end)
+
+section("MOVIMENTO")
+slider("Velocidade", "Speed", 16, 200, 1, applySpeed)
+slider("Pulo", "Jump", 50, 300, 1, applyJump)
+toggle("Fly", "Fly", function(v) setFly(v) end)
+slider("Velocidade do Fly", "FlySpeed", 10, 200, 1)
+toggle("Noclip", "Noclip")
+toggle("Hitbox expander", "Hitbox", setHitbox)
+toggle("Spinbot", "Spin")
+toggle("Anti-AFK", "AntiAFK")
+
+section("AÇÕES")
+button("Restaurar padrões", function()
+  S.Speed = BASE.Speed; S.Jump = BASE.Jump; S.FOVZoom = BASE.FOVZoom
+  S.FOV = 120; S.Smooth = 0.28; S.Prediction = 0.14; S.LockDist = 250; S.LockCone = 180
+  applySpeed(); applyJump(); camera.FieldOfView = BASE.FOVZoom
+  for _, c in ipairs(allControls) do
+    if c.kind == "toggle" and S[c.key] then
+      S[c.key] = false
+      if c.key == "Fly" then setFly(false) end
+      if c.key == "Hitbox" then setHitbox(false) end
+      if c.key == "Fullbright" then setFullbright(false) end
+      if c.key == "ESP" then for p in pairs(espCache) do clearESP(p) end end
+    end
+  end
+  notify("Padrões restaurados")
+end)
+button("Reescanear dispositivo", function() applyMode() end)
+button("PANIC (desligar tudo)", function()
+  for _, c in ipairs(allControls) do if c.kind == "toggle" and S[c.key] then c.fire() end end
+  S.LockHeld = false; lockedPart = nil; setLockVisual(nil); updateLockUI()
+  notify("Tudo desligado")
+end)
+
+--══════════ CONFIG ══════════
+local CFG = "venice_entrenched.json"
+local saveTimer
+function save()
+  if not writefile then return end
+  if saveTimer then task.cancel(saveTimer) end
+  saveTimer = task.delay(1, function() pcall(writefile, CFG, HttpService:JSONEncode(S)) end)
+end
+task.spawn(function()
+  if readfile and isfile and isfile(CFG) then
+    local ok, data = pcall(function() return HttpService:JSONDecode(readfile(CFG)) end)
+    if ok and type(data) == "table" then
+      for k, v in pairs(data) do if S[k] ~= nil and type(S[k]) == type(v) then S[k] = v end end
+      S.MenuOpen = false; S.Aiming = false; S.LockHeld = false
+      applySpeed(); applyJump(); camera.FieldOfView = S.FOVZoom
+      if S.Fly then setFly(true) end
+      if S.Fullbright then setFullbright(true) end
+      if S.Hitbox then task.delay(2, function() setHitbox(true) end) end
+    end
+  end
+end)
+
+--══════════ MODO ══════════
+local function detectMode()
+  if GuiService:IsTenFootInterface() then return "gamepad" end
+  local ok, pads = pcall(function() return UIS:GetConnectedGamepads() end)
+  if ok and pads and #pads > 0 then return "gamepad" end
+  if UIS.TouchEnabled and not UIS.MouseEnabled then return "touch" end
+  return "kbm"
+end
+
+function applyMode()
+  S.Mode = detectMode()
+  local isPad = S.Mode == "gamepad"
+  openBtn.Visible = not isPad
+  lockBtn.Visible = S.Mode == "touch"
+  aimBtn.Visible = S.Mode == "touch"
+  buildLegend(S.Mode)
+  legend.Visible = S.ShowLegend
+  local ml = header:FindFirstChild("ModeLabel")
+  if ml then ml.Text = "modo: " .. S.Mode:upper() .. (silentReady and " • hooks ok" or "") end
+end
+
+local function setMenu(open)
+  S.MenuOpen = open
+  panel.Visible = open
+  if open and S.Mode == "gamepad" then
+    local first = allControls[1]; if first then GuiService.SelectedObject = first.row end
+  elseif not open then
+    GuiService.SelectedObject = nil; focusedSlider = nil
+  end
+end
+
+--══════════ INPUT CONTROLE ══════════
+local function padHandler(_, state, input)
+  local key = input.KeyCode
+  if key == Enum.KeyCode.ButtonR2 then
+    if state == Enum.UserInputState.Begin then pressLock() else releaseLock() end
+    return Enum.ContextActionResult.Pass
+  end
+  if key == Enum.KeyCode.ButtonL2 then
+    S.Aiming = (state == Enum.UserInputState.Begin)
+    return Enum.ContextActionResult.Pass
+  end
+  if state ~= Enum.UserInputState.Begin then return Enum.ContextActionResult.Pass end
+  if key == Enum.KeyCode.ButtonY then setMenu(not S.MenuOpen); return Enum.ContextActionResult.Sink end
+  if key == Enum.KeyCode.ButtonStart then S.ShowLegend = not S.ShowLegend; applyMode(); return Enum.ContextActionResult.Sink end
+  if key == Enum.KeyCode.ButtonSelect then
+    for _, c in ipairs(allControls) do if c.kind == "toggle" and S[c.key] then c.fire() end end
+    notify("PANIC"); return Enum.ContextActionResult.Sink
+  end
+  if key == Enum.KeyCode.ButtonX then S.Aimbot = not S.Aimbot; notify(S.Aimbot and "Aimbot ON" or "Aimbot OFF"); return Enum.ContextActionResult.Sink end
+  if key == Enum.KeyCode.ButtonR3 then
+    S.ESP = not S.ESP
+    if not S.ESP then for p in pairs(espCache) do clearESP(p) end end
+    notify(S.ESP and "ESP ON" or "ESP OFF"); return Enum.ContextActionResult.Sink
+  end
+  if key == Enum.KeyCode.ButtonL3 then S.Fly = not S.Fly; setFly(S.Fly); notify(S.Fly and "Fly ON" or "Fly OFF"); return Enum.ContextActionResult.Sink end
+  if S.MenuOpen then
+    if key == Enum.KeyCode.ButtonB then setMenu(false); return Enum.ContextActionResult.Sink end
+    if key == Enum.KeyCode.ButtonA then
+      local sel = GuiService.SelectedObject
+      for _, c in ipairs(allControls) do
+        if c.row == sel then
+          if c.kind == "toggle" then c.fire() elseif c.kind == "slider" then c.set(S[c.key] + c.step) end
+          return Enum.ContextActionResult.Sink
+        end
+      end
+    end
+    if key == Enum.KeyCode.ButtonL1 or key == Enum.KeyCode.ButtonR1 then
+      local sel = GuiService.SelectedObject
+      for _, c in ipairs(allControls) do
+        if c.row == sel and c.kind == "slider" then
+          c.set(key == Enum.KeyCode.ButtonR1 and math.min(S[c.key] + c.step, c.max) or math.max(S[c.key] - c.step, c.min))
+          return Enum.ContextActionResult.Sink
+        end
+      end
+    end
+  end
+  return Enum.ContextActionResult.Pass
+end
+
+local function bindPad()
+  CAS:BindActionAtPriority("VenicePad", padHandler, false, 4000,
+    Enum.KeyCode.ButtonY, Enum.KeyCode.ButtonX, Enum.KeyCode.ButtonB, Enum.KeyCode.ButtonA,
+    Enum.KeyCode.ButtonL1, Enum.KeyCode.ButtonR1, Enum.KeyCode.ButtonL2, Enum.KeyCode.ButtonR2,
+    Enum.KeyCode.ButtonL3, Enum.KeyCode.ButtonR3, Enum.KeyCode.ButtonSelect, Enum.KeyCode.ButtonStart)
+end
+local function unbindPad() pcall(CAS.UnbindAction, CAS, "VenicePad") end
+
+--══════════ INPUT TECLADO/MOUSE ══════════
+local KB = {
+  [Enum.KeyCode.RightShift] = function() setMenu(not S.MenuOpen) end,
+  [Enum.KeyCode.Z] = function() S.Aimbot = not S.Aimbot; notify(S.Aimbot and "Aimbot ON" or "Aimbot OFF") end,
+  [Enum.KeyCode.X] = function() S.SilentAim = not S.SilentAim end,
+  [Enum.KeyCode.C] = function() S.ESP = not S.ESP; if not S.ESP then for p in pairs(espCache) do clearESP(p) end end end,
+  [Enum.KeyCode.V] = function() S.Fly = not S.Fly; setFly(S.Fly) end,
+  [Enum.KeyCode.G] = function() S.Hitbox = not S.Hitbox; setHitbox(S.Hitbox) end,
+  [Enum.KeyCode.F] = function() S.Fullbright = not S.Fullbright; setFullbright(S.Fullbright) end,
+  [Enum.KeyCode.H] = function() for _, c in ipairs(allControls) do if c.kind == "toggle" and S[c.key] then c.fire() end end end,
+}
+
+UIS.InputBegan:Connect(function(input, processed)
+  if processed then return end
+  if input.UserInputType == Enum.UserInputType.Keyboard and S.Mode ~= "gamepad" then
+    local fn = KB[input.KeyCode]; if fn then fn() end
+  end
+  if input.UserInputType == Enum.UserInputType.MouseButton2 and S.Mode ~= "touch" then pressLock() end
+end)
+UIS.InputEnded:Connect(function(input)
+  if input.UserInputType == Enum.UserInputType.MouseButton2 then releaseLock() end
+end)
+
+openBtn.MouseButton1Click:Connect(function() setMenu(true) end)
+closeBtn.MouseButton1Click:Connect(function() setMenu(false) end)
+closeBtn.Activated:Connect(function() setMenu(false) end)
+
+UIS.InputChanged:Connect(function(i)
+  if i.UserInputType == Enum.UserInputType.Touch then refPoint = Vector2.new(i.Position.X, i.Position.Y) end
+end)
+
+--══════════ DETECÇÃO DE CONTROLE ══════════
+UIS.GamepadConnected:Connect(function() applyMode(); bindPad(); notify("Controle conectado • modo controle") end)
+UIS.GamepadDisconnected:Connect(function()
+  task.wait(0.2); applyMode()
+  if S.Mode ~= "gamepad" then unbindPad(); notify("Controle desconectado") end
+end)
+task.spawn(function()
+  while gui.Parent do
+    if detectMode() == "gamepad" and S.Mode ~= "gamepad" then applyMode(); bindPad(); notify("Controle detectado") end
+    task.wait(2)
+  end
+end)
+
+--══════════ LOOPS ══════════
+local lastFire = 0
+RunService.RenderStepped:Connect(function(dt)
+  if S.Mode == "gamepad" then refPoint = camera.ViewportSize / 2
+  elseif S.Mode == "kbm" then refPoint = UIS:GetMouseLocation() end
+
+  local aiming = S.LockHeld or (S.Aimbot and S.Aiming)
+  if S.Aimbot or S.LockHeld then
+    fovCircle.Visible = S.TargetMode == "Center"
+    if S.TargetMode == "Center" then
+      fovCircle.Position = UDim2.fromOffset(refPoint.X, refPoint.Y)
+      fovCircle.Size = UDim2.fromOffset(S.FOV * 2, S.FOV * 2)
+    end
+  else
+    fovCircle.Visible = false
+  end
+
+  local part
+  if S.LockHeld then
+    part = pickTarget()
+  elseif S.Aimbot and S.Aiming then
+    -- mira livre: mais perto da mira, dentro do FOV
+    local best, bestD
+    for _, p in ipairs(Players:GetPlayers()) do
+      if p ~= lp and p.Character then
+        local char = p.Character
+        local h = char:FindFirstChildOfClass("Humanoid")
+        local hrp = char:FindFirstChild("HumanoidRootPart")
+        if h and hrp and h.Health > 0 and not (S.TeamCheck and lp.Team and p.Team and lp.Team == p.Team) then
+          local pt = aimPointOf(char, hrp)
+          if pt and visibleTo(pt.Position, char) then
+            local sp, on = camera:WorldToViewportPoint(pt.Position)
+            if on and sp.Z > 0 then
+              local d = (Vector2.new(sp.X, sp.Y) - refPoint).Magnitude
+              if d <= S.FOV and (not bestD or d < bestD) then best, bestD = pt, d end
+            end
+          end
+        end
+      end
+    end
+    part = best
+  end
+
+  if part and part.Parent and isAlive() then
+    local pos = part.Position
+    if S.Prediction > 0 and part.AssemblyLinearVelocity.Magnitude < 90 then
+      pos = pos + part.AssemblyLinearVelocity * S.Prediction
+    end
+    local desired = CFrame.lookAt(camera.CFrame.Position, pos)
+    local alpha = 1 - math.exp(-(1 / math.max(S.Smooth, 0.02)) * dt)
+    camera.CFrame = camera.CFrame:Lerp(desired, math.clamp(alpha, 0, 1))
+    if S.AutoFire and tick() - lastFire > 0.09 then lastFire = tick(); fireOnce() end
+  end
+
+  if S.Spin then camera.CFrame = camera.CFrame * CFrame.Angles(0, math.rad(6), 0) end
+
+  if S.Fly and flyBV and flyBG then
+    local dir, up = Vector3.zero, 0
+    local look, right = camera.CFrame.LookVector, camera.CFrame.RightVector
+    if S.Mode == "gamepad" then
+      local mx, my = 0, 0
+      for _, s in ipairs(UIS:GetGamepadState(Enum.UserInputType.Gamepad1)) do
+        if s.KeyCode == Enum.KeyCode.Thumbstick1 then mx, my = s.Position.X, s.Position.Y end
+      end
+      dir = look * (-my) + right * mx
+    elseif S.Mode == "kbm" then
+      if UIS:IsKeyDown(Enum.KeyCode.W) then dir += look end
+      if UIS:IsKeyDown(Enum.KeyCode.S) then dir -= look end
+      if UIS:IsKeyDown(Enum.KeyCode.A) then dir -= right end
+      if UIS:IsKeyDown(Enum.KeyCode.D) then dir += right end
+      if UIS:IsKeyDown(Enum.KeyCode.Space) then up = 1 end
+      if UIS:IsKeyDown(Enum.KeyCode.LeftControl) then up = -1 end
+    else
+      dir = look
+    end
+    flyBV.Velocity = (dir.Magnitude > 0 and dir.Unit or Vector3.zero) * S.FlySpeed + Vector3.new(0, up * S.FlySpeed, 0)
+    flyBG.CFrame = CFrame.new(Vector3.zero, look)
+  end
+
+  if S.Noclip and lp.Character then
+    for _, d in ipairs(lp.Character:GetDescendants()) do
+      if d:IsA("BasePart") and d.CanCollide then d.CanCollide = false end
+    end
+  end
+end)
+
+task.spawn(function() while gui.Parent do if S.ESP then refreshESP() end; task.wait(0.12) end end)
+task.spawn(function()
+  while gui.Parent do
+    if S.AntiAFK and isAlive() then pcall(function() VirtualUser:CaptureController(); VirtualUser:ClickButton1(Vector2.new(50,50)) end) end
+    task.wait(55)
+  end
+end)
+
+--══════════ CICLO DE VIDA ══════════
+local function onChar(char)
+  local old = char:FindFirstChild("VeniceHitbox"); if old then old:Destroy() end
+  lockedPart, lockedChar = nil, nil; setLockVisual(nil)
+  task.wait(1.2)
+  if isAlive() then
+    applySpeed(); applyJump()
+    if S.Hitbox then setHitbox(true) end
+    if S.Fly then setFly(false); task.wait(0.1); setFly(true) end
+  end
+end
+lp.CharacterAdded:Connect(onChar)
+if lp.Character then task.spawn(onChar, lp.Character) end
+Players.PlayerAdded:Connect(function() if S.Hitbox then task.wait(1.5); setHitbox(true) end end)
+
+applyMode()
+if S.Mode == "gamepad" then bindPad() end
+camera.FieldOfView = S.FOVZoom
+updateLockUI()
+notify("Venice Suite v1.4 • " .. S.Mode)
